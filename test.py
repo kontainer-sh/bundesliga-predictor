@@ -381,6 +381,19 @@ check("Tabellen-Zeilen geparst", _ck4.get("SESSION") == "MjQ0" and _ck4.get("kur
 check("Tabellen-Kopfzeile übersprungen", "Name" not in _ck4)
 print()
 
+# --- archive_odds.due_snapshot (welcher Quoten-Schnappschuss ist fällig?) ---
+print("archive_odds.due_snapshot:")
+import archive_odds as ao
+check("letzte Stunde → late", ao.due_snapshot(45, set()) == "late")
+check("late nur einmal", ao.due_snapshot(45, {"late"}) is None)
+check("late auch wenn early schon da", ao.due_snapshot(45, {"early"}) == "late")
+check("6 h vorher → early", ao.due_snapshot(360, set()) == "early")
+check("early nur einmal", ao.due_snapshot(360, {"early"}) is None)
+check("mehr als 24 h vorher → nichts", ao.due_snapshot(3000, set()) is None)
+check("nach Anpfiff → nichts (keine In-Play-Quoten)", ao.due_snapshot(-5, set()) is None)
+check("Saison aus Datum (Januar → Vorjahr)", ao.season_of(ao.datetime(2027, 1, 20)) == 2026)
+print()
+
 # --- Ergebnis ---
 if errors == 0:
     print("Alle Tests bestanden.")
