@@ -1,0 +1,53 @@
+name: Archive-Odds
+
+# Schreibt Pinnacle-Quoten (inkl. Correct Score / BTTS) kurz vor Anpfiff mit und
+# legt sie im PRIVATEN Repo kontainer-sh/kicktipp-odds-archive ab (Rohdaten nicht
+# öffentlich weitergeben). Läuft alle 20 Minuten, weil der späte Schnappschuss nur
+# in der letzten Stunde vor Anpfiff möglich ist und GitHub-Cron verzögert startet;
+# Läufe ohne fälliges Spiel kosten keine API-Credits.
+on:
+  schedule:
+    - cron: "*/20 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: archive-odds
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/checkout@v7
+        with:
+          repository: kontainer-sh/kicktipp-odds-archive
+          ssh-key: ${{ secrets.ODDS_ARCHIVE_DEPLOY_KEY }}
+          path: odds-archive
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Archive odds
+        env:
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+          ARCHIVE_DIR: odds-archive
+        run: python archive_odds.py
+
+      - name: Commit and push archive
+        working-directory: odds-archive
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --staged --quiet; then
+            echo "Nichts Neues."
+          else
+            git commit -q -m "Quoten-Schnappschüsse $(date -u +%Y-%m-%dT%H:%MZ)"
+            git push -q
+          fi
