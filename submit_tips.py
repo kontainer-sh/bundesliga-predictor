@@ -283,6 +283,13 @@ def main():
     if cookie:
         # Bevorzugter Weg: Browser-Session wiederverwenden (am Turnstile vorbei).
         apply_cookie_string(session, cookie)
+        loaded = sorted(session.cookies.get_dict(domain="www.kicktipp.de"))
+        # Nur NAMEN loggen (keine Werte — die sind geheim), zur Diagnose.
+        print(f"Cookie-Reuse: {len(loaded)} Cookie(s) geladen: {', '.join(loaded) or '(keine!)'}")
+        if "SESSION" not in loaded:
+            print("  Hinweis: kein 'SESSION'-Cookie dabei. Das ist HttpOnly und fehlt, wenn "
+                  "document.cookie kopiert wurde — stattdessen den kompletten 'Cookie:'-"
+                  "Request-Header aus dem Network-Tab kopieren.")
         auth_mode = "cookie"
     elif email and password:
         login(session, email, password)
