@@ -786,6 +786,70 @@ Schluss hält.**
 
 ---
 
+## 2026-11-29 — Entscheidungs-Schicht mit Trennschärfe: Multi-Liga-Backtest (ρ übernommen)
+
+**Frage:** Gibt es in der Kette Quote → Score-Matrix → Tipp noch Hebel, die *nicht* am
+impropren Punkteschema verpuffen? Die bisherigen Tests dieser Schicht (O/U, AH,
+Recalibration, `MAX_TIP_GOALS`) liefen auf ~900 Bundesliga-Spielen — bei einem
+Standardfehler von ~0.016 Pkt/Spiel ist ein Effekt in Höhe des gesamten geschätzten
+Rest-Headrooms (+0.01–0.02) dort prinzipiell nicht nachweisbar.
+
+**Methode:** Die Kette ab der Quote ist liga-unabhängig → alle 16 football-data.co.uk-
+Ligen mit Pinnacle-Closing (2012–2025): **74.513 Spiele** (35.470 mit O/U-Closing).
+Gegen Multiple Testing: Auswahl auf den 66.319 nicht-deutschen Spielen, Bestätigung auf
+D1/D2; empirische Tabellen strikt walk-forward; Cluster-Bootstrap je Liga-Spieltag.
+Repro: `python backtest_decision_layer.py` (Varianten) · `--prod` (echter Prod-Stack).
+
+**Diagnose — die Poisson-Matrix ist zellweise fehlkalibriert** (beobachtet / vorhergesagt,
+alle Spiele): 0:0 **0.83**, 1:0 **0.84**, 0:1 **0.79** — aber 1:1 1.05, 2:1 1.12, 1:2 1.09,
+2:2 **1.38**. H/D/A stimmt; falsch ist die Verteilung *innerhalb* der Tendenz (um den
+Markt-Remisanteil zu treffen, drückt unabhängiges Poisson das Total nach unten).
+
+**Ergebnis (Δ Pkt/Spiel gegen die bisherige Produktion, 95%-CI):**
+
+| Variante | Auswahl (nicht-deutsch) | D1 |
+|---|---|---|
+| Tipps bis 3 Tore | ±0.0000 | ±0.0000 |
+| Power-De-Vig | −0.0013 [−0.002, −0.000] | +0.003 n.s. |
+| Total frei statt Grid 2.2–3.2 (ρ=0) | +0.0048 [+0.000, +0.009] | +0.003 n.s. |
+| + O/U-Closing (ρ=0) | −0.0032 n.s. | +0.016 n.s. |
+| **Dixon-Coles ρ=−0.10, Total frei** | **+0.0106 [+0.004, +0.018]** | +0.014 [−0.007, +0.036] |
+| ρ=−0.05 / ρ=−0.15 | +0.0084* / +0.0065 n.s. | +0.006 / +0.017 n.s. |
+| empirische Zell-Korrektur, walk-forward (global / je Favoriten-Bin) | +0.0094* / +0.0125* | +0.018 n.s. |
+
+- **Proper Score:** Log-Likelihood der echten Ergebnisse +0.016 nats/Spiel für ρ=−0.10
+  (CI [+0.014, +0.018]); ρ=−0.10 ist in 13 von 14 Saisons das beste der getesteten ρ →
+  der Wert ist über die Likelihood gewählt, nicht auf Punkte getunt.
+- **Prod-Stack** (DC walk-forward + 70/30-Blend, Bundesliga 2013–2025, 3.509 Spiele):
+  +0.0091 Pkt/Spiel [−0.009, +0.027] ≈ **+2.8 Pkt/Saison** (Σ +32 über 13 Saisons,
+  7 positiv / 6 negativ), ΔLL +0.024 [+0.017, +0.031]. Remis-Tipps 7 % → 15 %.
+- 48 % der Tipps ändern sich (v. a. 1:0 → 2:1 und 1:0 → 1:1); auf diesen Spielen
+  0.823 → 0.845 Pkt. Eine Untergruppe verliert: 1:0 → 2:0 bei klaren Favoriten
+  (−0.08 auf 1.756 Spielen) — ρ ist dort nicht ideal, nicht weiter verfolgt.
+- Headline-Backtest 2024/25 SP1–30: **228 → 224** (Einzelsaison, im Rauschen; die
+  Saison ist eine der sechs negativen).
+
+**Befund:** Der einzige überlebende Hebel ist die Niedrig-Score-Korrektur der
+*Quoten*-Matrix. Er scheitert nicht am Punkteschema, weil er genau die Achse korrigiert,
+die Exakt-/Differenz-Punkte vergibt. Kein Widerspruch zum Remis-Boost-Null (2026-08-16):
+dort wurde P(Remis) *über* den Markt gehoben; hier bleibt H/D/A exakt, nur die Zellen
+verschieben sich. Die walk-forward-Zellkorrektur fängt denselben Effekt und bringt nichts
+darüber hinaus — die Recalibration-Absage (2026-05-10) lag also an der zu kleinen
+Trainingsmenge, die parametrische ρ-Form ist aber ohnehin die sparsamere Lösung.
+O/U verbessert die Likelihood, nicht die Punkte (scheitert am Schema). 3-Tore-Tipps und
+De-Vig-Methode: geschlossen.
+
+**Einordnung:** +3 Pkt/Saison ist die bekannte Ceiling-Größenordnung (≪ Saison-SD ~15) —
+auf der Bundesliga allein nicht signifikant und in einer Saison nicht sichtbar. Die
+Entscheidung stützt sich auf das signifikante Out-of-League-Sample und den Proper-Score.
+
+**Aktion:** `odds_to_score_matrix` nutzt jetzt Dixon-Coles-τ mit `ODDS_RHO = −0.10` und
+frei gefittetem Total; die alte Funktion bleibt als `odds_to_score_matrix_poisson`
+(Baseline). Ältere Experiment-Skripte rufen die Produktionsfunktion — ihre Reruns
+weichen ab jetzt von den oben dokumentierten Zahlen ab.
+
+---
+
 ## Backlog (aktualisiert 2026-08-21)
 
 1. ✅ **Standings-abhängige Varianz-Strategie** (weitgehend erledigt 2026-08-16) —

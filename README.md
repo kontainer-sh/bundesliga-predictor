@@ -11,9 +11,11 @@ Kombiniert ein **Dixon-Coles-Modell** (Teamstärke aus historischen Ergebnissen)
 | Modus | Punkte | Ø / Spiel |
 |---|---|---|
 | Nur Modell | 206 | 0.763 |
-| Modell + Quoten | **228** | **0.844** |
+| Modell + Quoten | **224** | **0.830** |
 
 Punkteschema: Tendenz 1, Tordifferenz/Remis 2, Exakt 3 (konfigurierbar im Code).
+
+Hinweis zur Einzelsaison: Mit der bis 2026-11 genutzten Quoten-Matrix (unabhängiges Poisson) waren es hier 228 Punkte. Die Umstellung auf die Dixon-Coles-korrigierte Matrix kostet in *dieser* Saison 4 Punkte, bringt über 13 Bundesliga-Saisons aber +32 (≈ +3 pro Saison) und auf 66.000 Spielen anderer Ligen signifikant +0,011 Pkt/Spiel — eine einzelne Saison ist Rauschen ([EXPERIMENTS.md](EXPERIMENTS.md), 2026-11-29).
 
 Eine Einordnung dieser Zahlen — gegenüber einem uninformierten Baseline und gegenüber dem theoretisch erreichbaren Maximum — findet sich im Abschnitt [Theoretische Grenzen](#theoretische-grenzen).
 
@@ -94,7 +96,7 @@ Die Parameter werden per **Maximum-Likelihood-Schätzung** auf historischen Erge
 Die **Closing-Quoten** des Buchmachers Pinnacle (bekannt für die schärfsten Linien am Markt — die Schlusslinie kurz vor Anpfiff gilt als effizienteste öffentlich verfügbare Prognose) werden in eine Score-Matrix umgerechnet:
 
 1. **Overround entfernen**: Die impliziten Wahrscheinlichkeiten P(H), P(D), P(A) werden aus den Dezimalquoten extrahiert und auf 100% normalisiert.
-2. **Poisson-Fit**: λ_home und λ_away werden so gewählt, dass die resultierende Poisson-Verteilung die H/D/A-Wahrscheinlichkeiten möglichst gut reproduziert (Minimierung der KL-Divergenz).
+2. **Poisson-Fit**: λ_home und λ_away werden so gewählt, dass die resultierende Poisson-Verteilung die H/D/A-Wahrscheinlichkeiten möglichst gut reproduziert (Minimierung der KL-Divergenz). Die Ränder sind Poisson, die niedrigen Ergebnisse (0:0, 1:0, 0:1, 1:1) werden wie im Dixon-Coles-Modell mit einem festen **ρ = −0,10** korrigiert: Unabhängiges Poisson trifft zwar H/D/A, überschätzt aber 0:0/1:0/0:1 um ~17–20 % und unterschätzt 2:1/1:2/2:2 — genau die Verteilung *innerhalb* der Tendenz, die über Exakt- und Differenz-Punkte entscheidet.
 3. **Score-Matrix**: P(h:a) für alle Ergebnisse von 0:0 bis 8:8.
 
 Die Score-Matrizen aus Dixon-Coles und Quoten werden **gewichtet gemischt** (70/30), um die Stärken beider Ansätze zu kombinieren.
@@ -129,6 +131,7 @@ Es zeigt sich eine moderate Überdispersion (~12–15 %), die bei der Stichprobe
 | `MAX_TIP_GOALS` | 2 | Tipps nur bis 2:2 (konservativ) |
 | `NUM_PREV_SEASONS` | 3 | Trainingsdaten aus 3 Vorsaisons |
 | `ODDS_WEIGHT` | 0.7 | 70% Quoten, 30% Modell |
+| `ODDS_RHO` | −0.10 | Dixon-Coles-ρ der Quoten-Matrix (per Log-Likelihood auf 74.513 Spielen, nicht auf Punkten gewählt) |
 
 ### Was wir getestet haben (und was nicht hilft)
 
@@ -141,6 +144,8 @@ Es zeigt sich eine moderate Überdispersion (~12–15 %), die bei der Stichprobe
 | Asian Handicap + Totals (Exact-Score-Proxy) | ±0 — Tordifferenz steckt schon in 1X2 ([EXPERIMENTS.md](EXPERIMENTS.md)) |
 | Teamspezifischer Heimvorteil | -13 Pkt — Overfitting |
 | Remis-Boost | -13 Pkt — Modell optimiert schon korrekt |
+| Tipps bis 3 Tore (`MAX_TIP_GOALS=3`) | ±0 auf 74.513 Spielen — EV-max wählt sie praktisch nie |
+| Power-De-Vig statt proportional | ±0 (−0,001 Pkt/Spiel) |
 | Score-Matrix Recalibration | -33 Pkt — Bias-Muster instabil über Saisons |
 
 ### Statistische Validierung (Mai / August 2026)
@@ -171,7 +176,7 @@ Bezogen auf Spieltag 1–30 der Saison 2024/25 (270 Spiele):
 
 ```
 Immer 2:1 tippen (uninformiert):        ~192 Pkt
-Unser Modell (mit Quoten):               228 Pkt
+Unser Modell (mit Quoten):               224 Pkt
 Poisson-Ceiling (aus H/D/A-Closing):     231 Pkt
 Geschätztes wahres Ceiling:             ~237–252 Pkt
 Perfektes Oracle:                        810 Pkt
@@ -179,7 +184,7 @@ Perfektes Oracle:                        810 Pkt
 
 Das **Poisson-Ceiling** (231 Pkt) nutzt dieselbe Poisson-Rekonstruktion aus den
 H/D/A-Closing-Quoten wie unser Modell. Unser Modell schöpft dieses Ceiling nahezu
-vollständig aus (228 von 231 ≈ 99%). Der kleine Rest ist Einzelsaison-Rauschen des
+vollständig aus (224 von 231 ≈ 97%). Der kleine Rest ist Einzelsaison-Rauschen des
 impropren Punktemaßes: Die realisierten Modellpunkte schwanken um wenige Punkte, sobald
 sich Trainingsdaten (Leakage-Fix, siehe EXPERIMENTS.md 2026-08-21) oder Quotenquelle
 (Pre-Closing → Closing) ändern — genau die Größenordnung, die der Diebold-Mariano-Test

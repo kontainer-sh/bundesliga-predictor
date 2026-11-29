@@ -54,6 +54,8 @@ HALF_LIFE_DAYS = 300   # Zeitgewichtung: ~10 Monate Halbwertszeit
 MIN_MATCHES = 50       # Mindestanzahl Spiele für Modelltraining
 NUM_PREV_SEASONS = 3   # Anzahl Vorsaisons für Training
 ODDS_WEIGHT = 0.7      # Mischgewicht Quoten vs. Modell (0=nur Modell, 1=nur Quoten)
+ODDS_RHO = -0.10       # Dixon-Coles-ρ der Quoten-Matrix (Niedrig-Score-Korrektur; per
+                       # Log-Likelihood auf 74.5k Spielen gewählt, EXPERIMENTS.md 2026-11-29)
 LIVE_ODDS_CACHE_HOURS = 6
 
 FOOTBALL_DATA_URL = "https://www.football-data.co.uk/mmz4281"
@@ -333,11 +335,57 @@ def _normalize_team(name: str) -> str:
 
 def odds_to_score_matrix(p_home: float, p_draw: float, p_away: float,
                          p_over: float | None = None, ou_line: float = 2.5,
-                         max_goals: int = MAX_GOALS) -> np.ndarray:
+                         max_goals: int = MAX_GOALS, rho: float = ODDS_RHO) -> np.ndarray:
+    """Konvertiert Quoten-Wahrscheinlichkeiten in eine Score-Matrix.
+
+    Poisson-Ränder mit Dixon-Coles-Korrektur τ(ρ) der Ergebnisse 0:0/1:0/0:1/1:1;
+    (Total, Ratio) werden frei so gefittet, dass die Matrix H/D/A (und optional
+    Over/Under) per KL reproduziert. Unabhängiges Poisson (ρ=0) trifft zwar die
+    Tendenzen, verteilt die Masse INNERHALB der Tendenz aber falsch (0:0/1:0/0:1
+    ~17–20 % über-, 2:1/1:2/2:2 unterschätzt) — genau die Achse, die Exakt- und
+    Differenz-Punkte entscheidet. Siehe EXPERIMENTS.md 2026-11-29.
     """
-    Konvertiert Quoten-Wahrscheinlichkeiten in eine Score-Matrix.
-    Mit Over/Under: 2D-Optimierung (Ratio + Total).
-    Ohne: Grid-Search über Gesamttore.
+    from scipy.optimize import minimize as scipy_minimize
+
+    ks = np.arange(max_goals + 1)
+    fact = np.array([math.factorial(k) for k in ks], dtype=float)
+    over = (ks[:, None] + ks[None, :]) > ou_line
+    target = np.array([p_home, p_draw, p_away], dtype=float)
+
+    def _matrix(log_ratio, log_total):
+        total, ratio = math.exp(log_total), math.exp(log_ratio)
+        lh, la = total * ratio / (1 + ratio), total / (1 + ratio)
+        mat = np.outer(np.exp(-lh) * lh**ks / fact, np.exp(-la) * la**ks / fact)
+        if rho:
+            tau = np.array([[1 - lh * la * rho, 1 + lh * rho],
+                            [1 + la * rho,      1 - rho]])
+            mat[:2, :2] *= np.clip(tau, 1e-6, None)
+        return mat / mat.sum()
+
+    def objective(x):
+        mat = _matrix(*x)
+        pred = np.clip([np.tril(mat, -1).sum(), np.trace(mat), np.triu(mat, 1).sum()],
+                       1e-9, None)
+        loss = float(np.sum(target * np.log(np.clip(target, 1e-9, None) / pred)))
+        if p_over is not None:
+            q = min(max(mat[over].sum(), 1e-9), 1 - 1e-9)
+            loss += (p_over * math.log(p_over / q) +
+                     (1 - p_over) * math.log((1 - p_over) / (1 - q)))
+        return loss
+
+    x0 = [0.6 * math.log(max(p_home, 1e-3) / max(p_away, 1e-3)), math.log(2.7)]
+    res = scipy_minimize(objective, x0, method="Nelder-Mead",
+                         options={"xatol": 1e-5, "fatol": 1e-10})
+    return _matrix(*res.x)
+
+
+def odds_to_score_matrix_poisson(p_home: float, p_draw: float, p_away: float,
+                                 p_over: float | None = None, ou_line: float = 2.5,
+                                 max_goals: int = MAX_GOALS) -> np.ndarray:
+    """LEGACY (Produktion bis 2026-11): unabhängiges Poisson, Total-Grid 2.2–3.2.
+
+    Nur noch als Vergleichs-Baseline für Backtests (backtest_decision_layer.py).
+    Mit Over/Under: 2D-Optimierung (Ratio + Total). Ohne: Grid-Search über Gesamttore.
     """
     from scipy.optimize import minimize as scipy_minimize
 
