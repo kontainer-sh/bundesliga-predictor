@@ -9,7 +9,13 @@ SICHERHEIT:
 - DRY-RUN ist Default: es wird nur angezeigt, was getippt würde. Erst mit
   --submit wird wirklich abgegeben.
 - Credentials NUR aus Umgebungsvariablen, nie im Repo:
-    KICKTIPP_EMAIL, KICKTIPP_PASSWORD   (in GitHub Actions als Secrets, wie ODDS_API_KEY)
+    KICKTIPP_COOKIE     (bevorzugt: roher Cookie-Header einer eingeloggten Browser-
+                         Session, z.B. "SESSION=...; kurzname=info". Damit wird der
+                         Login-POST ganz übersprungen — nötig, seit Kicktipp dem
+                         Login ein Cloudflare-Turnstile-CAPTCHA vorschaltet, das ein
+                         Skript-Login blockiert. Cookie läuft ab → neu exportieren.)
+    KICKTIPP_EMAIL, KICKTIPP_PASSWORD   (Fallback-Login ohne Cookie; funktioniert nur
+                         ohne Turnstile. In GitHub Actions als Secrets, wie ODDS_API_KEY.)
     KICKTIPP_COMMUNITY  (erforderlich: Runden-Slug; ohne ihn bricht das Skript ab)
 - Kann ein Spiel nicht eindeutig einem Modell-Tipp zugeordnet werden, bricht das
   Skript ab und gibt NICHTS ab.
@@ -56,7 +62,51 @@ def _oldb(name: str) -> str:
     return KT_TO_OLDB.get(name, kt._normalize_team(name))
 
 
+# Browsernaher User-Agent: die Seite liegt hinter Cloudflare; ein generischer
+# Bot-UA wird eher abgewiesen. Beim Cookie-Reuse zählt ohnehin die Browser-Session.
+BROWSER_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+              "AppleWebKit/537.36 (KHTML, like Gecko) "
+              "Chrome/131.0.0.0 Safari/537.36")
+
+
+def apply_cookie_string(session: requests.Session, cookie_str: str) -> None:
+    """Lädt einen rohen Cookie-Header ('a=1; b=2; ...') in die Session.
+
+    Das ist der Cookie-Reuse-Login: man loggt sich einmal im Browser ein (vorbei am
+    Turnstile-CAPTCHA) und übergibt dessen Cookies. Es werden ALLE Paare übernommen
+    (SESSION trägt die Auth; ein evtl. cf_clearance von Cloudflare ist dann auch dabei).
+    """
+    for part in cookie_str.split(";"):
+        part = part.strip()
+        if "=" not in part:
+            continue
+        name, value = part.split("=", 1)
+        name = name.strip()
+        if name:
+            session.cookies.set(name, value.strip(), domain="www.kicktipp.de", path="/")
+
+
+def is_authenticated(session: requests.Session, community: str) -> bool:
+    """True, wenn die Session eingeloggt ist.
+
+    Robustes Signal unabhängig vom Spieltag-Zustand: Das Login-Widget (Feld
+    `kennung`) erscheint NUR auf ausgeloggten Seiten. Ist es auf der Tippabgabe-
+    Seite zu sehen, sind wir nicht (mehr) eingeloggt — typisch bei abgelaufenem Cookie.
+    """
+    r = session.get(f"{BASE}/{community}/tippabgabe", timeout=30)
+    r.raise_for_status()
+    return 'name="kennung"' not in r.text
+
+
 def login(session: requests.Session, email: str, password: str) -> None:
+    """Fallback-Login per E-Mail/Passwort (nur ohne Turnstile funktionsfähig).
+
+    Seit Kicktipp dem Login ein Cloudflare-Turnstile-CAPTCHA vorschaltet, wird dieser
+    POST still abgewiesen (die Antwort enthält dann KEIN „Zugangsdaten sind fehlerhaft",
+    sondern erneut die Login-Seite). Bevorzugt daher KICKTIPP_COOKIE nutzen. Der
+    Warmup-GET holt vorab das SESSION-Cookie, das Kicktipp am POST erwartet.
+    """
+    session.get(f"{BASE}/info/profil/login", timeout=30)  # SESSION-Cookie holen
     r = session.post(f"{BASE}/info/profil/loginaction",
                      data={"kennung": email, "passwort": password}, timeout=30)
     r.raise_for_status()
@@ -221,20 +271,39 @@ def main():
                     help="Kicktipp-Runde (Slug); Default aus KICKTIPP_COMMUNITY")
     args = ap.parse_args()
 
+    cookie = os.environ.get("KICKTIPP_COOKIE")
     email = os.environ.get("KICKTIPP_EMAIL")
     password = os.environ.get("KICKTIPP_PASSWORD")
-    if not (email and password):
-        raise SystemExit("KICKTIPP_EMAIL / KICKTIPP_PASSWORD nicht gesetzt.")
     if not args.community:
         raise SystemExit("KICKTIPP_COMMUNITY (Runden-Slug) nicht gesetzt.")
 
     session = requests.Session()
-    session.headers["User-Agent"] = "kicktipp-autotip/1.0"
-    login(session, email, password)
+    session.headers["User-Agent"] = BROWSER_UA
+
+    if cookie:
+        # Bevorzugter Weg: Browser-Session wiederverwenden (am Turnstile vorbei).
+        apply_cookie_string(session, cookie)
+        auth_mode = "cookie"
+    elif email and password:
+        login(session, email, password)
+        auth_mode = "login"
+    else:
+        raise SystemExit("Keine Zugangsdaten: KICKTIPP_COOKIE (empfohlen) oder "
+                         "KICKTIPP_EMAIL/KICKTIPP_PASSWORD setzen.")
 
     if args.diagnose:
         diagnose_form(session, args.community)
         return
+
+    if not is_authenticated(session, args.community):
+        if auth_mode == "cookie":
+            raise SystemExit(
+                "Nicht eingeloggt — KICKTIPP_COOKIE ist vermutlich abgelaufen. "
+                "Im Browser neu einloggen und den Cookie-Header (v.a. SESSION) "
+                "neu als GitHub-Secret KICKTIPP_COOKIE setzen.")
+        raise SystemExit(
+            "Login fehlgeschlagen trotz gesetzter Zugangsdaten — vermutlich blockiert "
+            "das Turnstile-CAPTCHA den Skript-Login. Bitte KICKTIPP_COOKIE nutzen.")
 
     try:
         base_fields, games = fetch_form(session, args.community)

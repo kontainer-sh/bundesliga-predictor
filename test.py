@@ -295,6 +295,22 @@ check("Leeres Tippformular → gefunden, keine Spiele", _f4 is True and _g4 == [
 check("NoOpenMatchday ist SystemExit-Subklasse", issubclass(st.NoOpenMatchday, SystemExit))
 print()
 
+# --- submit_tips.apply_cookie_string (Cookie-Reuse-Login) ---
+print("submit_tips.apply_cookie_string:")
+import requests as _rq
+_s = _rq.Session()
+st.apply_cookie_string(_s, "SESSION=abc123; kurzname=info; cf_clearance=xyz")
+_ck = _s.cookies.get_dict(domain="www.kicktipp.de")
+check("SESSION-Cookie geladen", _ck.get("SESSION") == "abc123")
+check("alle Paare übernommen", _ck.get("kurzname") == "info" and _ck.get("cf_clearance") == "xyz")
+# Robust gegen Werte mit '=' (z.B. base64-Padding) und Leerraum/Leer-Teile
+_s2 = _rq.Session()
+st.apply_cookie_string(_s2, " SESSION=YQ==ab ; ; =leer ")
+_ck2 = _s2.cookies.get_dict(domain="www.kicktipp.de")
+check("Wert mit '=' bleibt intakt", _ck2.get("SESSION") == "YQ==ab")
+check("leere/namenlose Teile ignoriert", "" not in _ck2 and len(_ck2) == 1)
+print()
+
 # --- Ergebnis ---
 if errors == 0:
     print("Alle Tests bestanden.")

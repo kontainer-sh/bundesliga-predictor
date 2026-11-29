@@ -38,6 +38,9 @@ jobs:
 
       - name: Submit tips
         env:
+          # Bevorzugt: Cookie-Reuse (umgeht das Turnstile-CAPTCHA am Login).
+          # Fallback E-Mail/Passwort funktioniert nur ohne Turnstile.
+          KICKTIPP_COOKIE: ${{ secrets.KICKTIPP_COOKIE }}
           KICKTIPP_EMAIL: ${{ secrets.KICKTIPP_EMAIL }}
           KICKTIPP_PASSWORD: ${{ secrets.KICKTIPP_PASSWORD }}
           KICKTIPP_COMMUNITY: ${{ secrets.KICKTIPP_COMMUNITY }}
