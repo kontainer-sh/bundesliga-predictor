@@ -897,11 +897,13 @@ Differenzierung kostet nur. Rohdaten ligenintern, daher kein Repro-Skript im Rep
 **Aktion:** Keine Prod-Änderung über ρ hinaus. Entscheidungs-Schicht damit auf
 74.5k Spielen ausgemessen; Backlog #1 vollständig geschlossen.
 
-**Daten-Hinweise:** football-data.co.uk liefert für 2026/27 keine Pinnacle-Spalten
-mehr (nur noch Markt-Ø/Max u. a.) — CSV-Backtests ab 2026/27 brauchen eine andere
-Closing-Spalte. `.cache/odds_D1_<laufende Saison>.csv` wird dauerhaft gecacht und
-veraltet (2025/26 lag mit 150 statt 306 Zeilen im Cache); `Hamburg` fehlt in
-`_TEAM_NAME_MAP`. Beides verkleinert nur die Stichprobe älterer Läufe, noch nicht gefixt.
+**Daten-Hinweise:** football-data.co.uk liefert seit Mitte Januar 2026 keine
+Pinnacle-Spalten mehr (2025/26: nur 149 von 306 Spielen, 2026/27: keine; Markt-Ø/Max
+sind weiter vorhanden). Die Multi-Liga-Stichprobe endet deshalb faktisch im Januar 2026,
+und ältere Läufe „bis 2025/26" enthielten nur die Hinrunde. Zusätzlich fehlten `Hamburg`,
+`Braunschweig` und `Ingolstadt` in `_TEAM_NAME_MAP` (HSV-Spiele fielen aus den
+CSV-Backtests). Beides verkleinert nur die Stichprobe; Fix in PR #20 (Markt-Ø-Fallback,
+Cache-TTL, Teamnamen).
 
 ---
 
