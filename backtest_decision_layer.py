@@ -13,8 +13,11 @@ Disziplin gegen Multiple Testing: Auswahl auf den NICHT-deutschen Ligen,
 Bestätigung auf D1/D2 (out-of-league). Empirische Korrekturtabellen strikt
 walk-forward (nur Saisons < Testsaison).
 
-Rein diagnostisch, kein Prod-Change. Daten-Cache: .cache/fd_multi/.
-Aufruf:  python backtest_decision_layer.py [--refit]
+Daten-Cache: .cache/fd_multi/.
+Aufruf:  python backtest_decision_layer.py [--refit]   Varianten gegen die Alt-Produktion
+         python backtest_decision_layer.py --prod      ρ im echten Prod-Stack (Bundesliga)
+         python backtest_decision_layer.py --round2    Verfeinerungen gegen die ρ-Matrix
+         python backtest_decision_layer.py --blend     Odds-Gewicht-Sweep mit der ρ-Matrix
 """
 import csv
 import io
@@ -357,8 +360,185 @@ def prod_check(seasons=range(2013, 2026)):
           "  ".join(f"{s % 100}:{d[seas == s].sum():+.0f}" for s in seasons))
 
 
+# --------------------------------------------------------------------------- Runde 2
+def bp_matrix(lh, la, l3, rho):
+    """Bivariates Poisson (gemeinsame Komponente l3) auf der DC-Matrix: Diagonal-Faltung."""
+    m = dc_matrix(lh, la, rho)
+    if l3 > 0:
+        out, w = np.zeros_like(m), np.exp(-l3) * l3 ** _KS / _FACT
+        for k in range(N):
+            out[k:, k:] += w[k] * m[:N - k, :N - k]
+        m = out / out.sum()
+    return m
+
+
+def fit_shape(p, l3, rho, diag=1.0):
+    """1X2-Fit mit bivariatem Poisson (l3), ρ und optionalem Faktor auf 2:2, 3:3, …"""
+    def mat(x):
+        tot, ratio = math.exp(x[1]), math.exp(x[0])
+        m = bp_matrix(tot * ratio / (1 + ratio), tot / (1 + ratio), l3, rho)
+        if diag != 1.0:
+            m = m.copy()
+            i = np.arange(2, N)
+            m[i, i] *= diag
+            m /= m.sum()
+        return m
+
+    def obj(x):
+        m = mat(x)
+        q = np.clip([np.tril(m, -1).sum(), np.trace(m), np.triu(m, 1).sum()], 1e-9, None)
+        return float(np.sum(p * np.log(p / q)))
+    x0 = [0.6 * math.log(max(p[0], 1e-3) / max(p[2], 1e-3)), math.log(2.5)]
+    return mat(minimize(obj, x0, method="Nelder-Mead",
+                        options={"xatol": 1e-5, "fatol": 1e-10}).x)
+
+
+def _avg_closing():
+    """Markt-Ø-Closing-1X2 je Zeile, gleiche Reihenfolge/Filterung wie load()."""
+    out = []
+    for lg in LEAGUES:
+        for s in SEASONS:
+            text = _fetch(lg, s)
+            if not text:
+                continue
+            for r in csv.DictReader(io.StringIO(text)):
+                o = [kt._odds_val(r, "PSC" + x) for x in "HDA"]
+                try:
+                    int(r["FTHG"]), int(r["FTAG"])
+                except (KeyError, ValueError, TypeError):
+                    continue
+                if not (all(o) and _date(r.get("Date") or "")):
+                    continue
+                a = [kt._odds_val(r, "AvgC" + x) for x in "HDA"]
+                out.append(tuple(a) if all(a) else None)
+    return out
+
+
+def _work2(args):
+    o, avg = args
+    p = devig_mult(o)
+    res = {"BP l3=.15": fit_shape(p, 0.15, 0.0), "BP l3=.30": fit_shape(p, 0.30, 0.0),
+           "BP .15 + ρ-.05": fit_shape(p, 0.15, -0.05),
+           "ρ-.10 + Diag×1.15": fit_shape(p, 0.0, -0.10, 1.15),
+           "ρ-.075": fit_shape(p, 0.0, -0.075), "ρ-.125": fit_shape(p, 0.0, -0.125)}
+    if avg:
+        pa = devig_mult(avg)
+        pm = np.sqrt(p * pa)
+        res["Quelle Markt-Ø"] = fit_shape(pa, 0.0, -0.10)
+        res["Quelle Pinnacle×Ø"] = fit_shape(pm / pm.sum(), 0.0, -0.10)
+    return res
+
+
+def round2():
+    """Verfeinerungen GEGEN die ρ=-0.10-Matrix (Punkte + Log-Likelihood)."""
+    rows, mats = build()
+    avg = _avg_closing()
+    assert len(avg) == len(rows)
+    with Pool() as pool:
+        res = pool.map(_work2, [(r["o"], a) for r, a in zip(rows, avg)], chunksize=200)
+    nan = np.full((N, N), np.nan)
+    for k in sorted({k for r in res for k in r}):
+        mats[k] = np.stack([r.get(k, nan) for r in res])
+    n = len(rows)
+    lg = np.array([r["lg"] for r in rows])
+    season = np.array([r["season"] for r in rows])
+    hg = np.array([r["hg"] for r in rows])
+    ag = np.array([r["ag"] for r in rows])
+    cl = np.array([f'{r["lg"]}{r["date"]}' for r in rows])
+    hc, ac, idx = np.minimum(hg, N - 1), np.minimum(ag, N - 1), np.arange(n)
+    ll = lambda m: np.log(np.clip(m[np.arange(len(m)), hc[:len(m)], ac[:len(m)]], 1e-12, None))
+    ref = mats["Ar-0.1"]
+    refp, _, _ = points(ref, hg, ag, 2)
+    refll = np.log(np.clip(ref[idx, hc, ac], 1e-12, None))
+    pH, pA = np.tril(mats["A"], -1).sum((1, 2)), np.triu(mats["A"], 1).sum((1, 2))
+    bins = np.digitize(np.maximum(pH, pA), [0.45, 0.60]) * 2 + (pA > pH)
+    full = np.ones(n, bool)
+    V = {k: (mats[k], ~np.isnan(mats[k][:, 0, 0])) for k in res[0] | {"Quelle Markt-Ø": 0, "Quelle Pinnacle×Ø": 0}}
+    V["ρ + Zelltabelle global"] = (recal_tables(ref, hg, ag, season, np.zeros(n, int)), season >= 2015)
+    V["ρ + Zelltabelle je Bin"] = (recal_tables(ref, hg, ag, season, bins), season >= 2015)
+    cands = ["Af", "Ar-0.05", "ρ-.075", "Ar-0.1", "ρ-.125", "Ar-0.15"]
+    lls = {k: np.log(np.clip(mats[k][idx, hc, ac], 1e-12, None)) for k in cands}
+    sel = ref.copy()
+    for s in range(2015, 2026):                       # ρ je Favoriten-Bin, walk-forward per LL
+        for b_ in range(6):
+            tr, te = (season < s) & (bins == b_), (season == s) & (bins == b_)
+            sel[te] = mats[max(cands, key=lambda k: lls[k][tr].mean())][te]
+    V["ρ je Favoriten-Bin (LL)"] = (sel, season >= 2015)
+    V["ρ + O/U"] = (mats["Br-0.1"], ~np.isnan(mats["B"][:, 0, 0]))
+    ger = np.isin(lg, list(GERMAN))
+    for tag, mask in (("AUSWAHL", ~ger), ("D1", lg == "D1")):
+        print(f"--- {tag}: Δ gegen ρ=-0.10 (Punkte | Log-Likelihood, 95%-CI) ---")
+        for k, (m, vm) in V.items():
+            s = mask & vm
+            p, _, _ = points(m[s], hg[s], ag[s], 2)
+            d, lo, hi = cluster_boot(p - refp[s], cl[s])
+            l = np.log(np.clip(m[s][np.arange(s.sum()), hc[s], ac[s]], 1e-12, None))
+            dl, llo, lhi = cluster_boot(l - refll[s], cl[s])
+            print(f"  {k:26} n={s.sum():6d}  ΔPkt={d:+.4f} [{lo:+.4f},{hi:+.4f}]"
+                  f"{'*' if lo > 0 or hi < 0 else ' '}  ΔLL={dl:+.5f} [{llo:+.5f},{lhi:+.5f}]"
+                  f"{'*' if llo > 0 or lhi < 0 else ' '}")
+
+
+def _blend_season(season, weights=(0.0, 0.3, 0.5, 0.7, 0.85, 1.0)):
+    import contextlib
+    with contextlib.redirect_stdout(io.StringIO()):
+        allm = kt.load_all_matches(season)
+        odds = {(kt._normalize_team(r["home"]), kt._normalize_team(r["away"])): r
+                for r in kt.fetch_odds_csv(season)}
+    sb = [m for m in allm if m["league"] == "bl1" and m["season"] == season
+          and m.get("home_goals") is not None]
+    out = []
+    for md in sorted({m["matchday"] for m in sb}):
+        mdm = [m for m in sb if m["matchday"] == md]
+        ref = min(m["date"] for m in mdm)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                model = kt.fit_dixon_coles(kt.training_split(allm, season, md, ref_date=ref), ref)
+        except Exception:
+            continue
+        for m in mdm:
+            h, a = m["home"], m["away"]
+            od = kt._find_odds(odds, h, a)
+            if not od or h not in model["attack"] or a not in model["attack"]:
+                continue
+            dc = kt.score_matrix(h, a, model)
+            om = kt.odds_to_score_matrix(od["p_home"], od["p_draw"], od["p_away"])
+            rh, ra = min(m["home_goals"], N - 1), min(m["away_goals"], N - 1)
+            rec = {"c": f"{season}-{md}"}
+            for w in weights:
+                mix = (1 - w) * dc + w * om
+                mix /= mix.sum()
+                ev = np.einsum("ij,tpij->tp", mix, PTS[:3, :3])
+                th, ta = np.unravel_index(ev.argmax(), ev.shape)
+                rec[w] = (PTS[th, ta, rh, ra], math.log(max(mix[rh, ra], 1e-12)))
+            out.append(rec)
+    return out
+
+
+def blend_sweep(seasons=range(2013, 2026)):
+    """ODDS_WEIGHT-Sweep im Prod-Stack mit der ρ-Matrix (Referenz 0.7)."""
+    with Pool() as pool:
+        recs = [r for part in pool.map(_blend_season, seasons) for r in part]
+    cl = np.array([r["c"] for r in recs])
+    base = np.array([r[0.7][0] for r in recs])
+    bl = np.array([r[0.7][1] for r in recs])
+    print(f"\n=== ODDS_WEIGHT-Sweep, Bundesliga {seasons[0]}–{seasons[-1]}, {len(recs)} Spiele, "
+          f"Referenz 0.7 ({base.mean():.4f} Pkt/Spiel) ===")
+    for w in (0.0, 0.3, 0.5, 0.85, 1.0):
+        p = np.array([r[w][0] for r in recs])
+        l = np.array([r[w][1] for r in recs])
+        d, lo, hi = cluster_boot(p - base, cl)
+        dl, llo, lhi = cluster_boot(l - bl, cl)
+        print(f"  Gewicht {w:4}  ΔPkt={d:+.4f} [{lo:+.4f},{hi:+.4f}] (≈{d * 306:+.1f}/Saison)  "
+              f"ΔLL={dl:+.4f} [{llo:+.4f},{lhi:+.4f}]")
+
+
 if __name__ == "__main__":
     if "--prod" in sys.argv:
         prod_check()
+    elif "--round2" in sys.argv:
+        round2()
+    elif "--blend" in sys.argv:
+        blend_sweep()
     else:
         main()

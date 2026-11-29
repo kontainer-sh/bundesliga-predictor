@@ -850,12 +850,68 @@ weichen ab jetzt von den oben dokumentierten Zahlen ab.
 
 ---
 
+## 2026-11-29 — Nachtrag: Verfeinerungen über ρ hinaus (alle Null)
+
+**Frage:** Bleibt nach der ρ-Korrektur (Eintrag oben) noch etwas liegen — in der
+Matrix-Form, in zusätzlichen Märkten, in der Quotenquelle, im Blend oder in der
+Tipp-Auswahl relativ zum Feld?
+
+**Methode:** Gleiches Multi-Liga-Sample, Referenz ist jetzt die ρ=−0.10-Matrix.
+Repro: `python backtest_decision_layer.py --round2` · `--blend`.
+
+**Ergebnis (Δ gegen ρ=−0.10; Auswahl = 66.319 nicht-deutsche Spiele bzw. Teilmenge):**
+
+| Idee | Δ Pkt/Spiel | Δ Log-Likelihood | Urteil |
+|---|---|---|---|
+| Bivariates Poisson l3=0.15 / 0.30 | −0.0015 / +0.0036 n.s. | ±0 / −0.021* | verworfen |
+| Bivariat 0.15 + ρ=−0.05 | +0.0044* | −0.003* (D1: Pkt −0.007) | verworfen (LL schlechter, kippt auf D1) |
+| ρ + Faktor 1.15 auf 2:2, 3:3, … | +0.0001 | −0.006* | verworfen |
+| ρ=−0.075 / −0.125 | −0.0017 / −0.0012 n.s. | +0.0007* / −0.0046* | −0.10 bleibt |
+| ρ je Favoriten-Bin (walk-forward per LL) | +0.0005 n.s. | +0.0028* | scheitert am Schema |
+| ρ + walk-forward-Zelltabelle (global / je Bin) | +0.0020 / +0.0033 n.s. | +0.003* / +0.004* | scheitert am Schema |
+| ρ + O/U-Closing | +0.0016 n.s. | +0.0067* | scheitert am Schema |
+| Quelle: Markt-Ø-Closing statt Pinnacle | +0.0010 n.s. | +0.0015* | scheitert am Schema |
+| Quelle: Pinnacle × Markt-Ø (geometrisch) | +0.0012 n.s. | +0.0013* | scheitert am Schema |
+
+- Nebenbefund: Der Markt-Durchschnitt der Schlussquoten ist auf der Score-Likelihood
+  leicht *besser* als Pinnacle allein (auch auf D1) — für die Tipp-Wahl folgenlos.
+- ρ je Liga nach LL: D1 und D2 je −0.10; andere Ligen −0.05 bis −0.15.
+
+**ODDS_WEIGHT mit der ρ-Matrix** (Prod-Stack, Bundesliga 2013–2025, 3.509 Spiele,
+Referenz 0.7): 0.5 → −0.7 Pkt/Saison; 0.85 → +2.0 [n.s.], ΔLL +0.0014*; 1.0 → +2.4
+[−0.007, +0.022 Pkt/Spiel, n.s.], ΔLL n.s. Monoton Richtung mehr Odds-Gewicht —
+konsistent mit DM-Test und Pitcan 2026 —, auf Punkten weiter nicht signifikant.
+`ODDS_WEIGHT` bleibt 0.7.
+
+**Popularitäts-Tie-Break (schließt die offene Anti-Popularitäts-Variante, Backlog #1):**
+Unter Tipps mit EV ≥ max − ε den im Feld seltensten („anti") bzw. häufigsten („pro")
+wählen. Simuliert gegen die echte Tippverteilung einer 20er-Runde über eine volle
+Saison (Ergebnisse aus der Quoten-Matrix gezogen, 40.000 Läufe; Popularität aus den
+Quoten vorhergesagt und als Obergrenze mit bekannter Popularität). P(Platz 1) von
+EV-max: 0.40. Jede Variante senkt sie — ε=0.01: −0.003 (anti) / −0.006 (pro);
+ε=0.02: −0.024 / −0.011; ε=0.04: −0.143 / −0.035 — auch mit bekannter Popularität und
+in jedem Zwischenstand von −10 bis +10 Punkten bei 207 Restspielen. Gegen ein Feld,
+das im Schnitt ~0.75 Pkt/Spiel erwartet (EV-max ~0.82), gewinnt reine Genauigkeit;
+Differenzierung kostet nur. Rohdaten ligenintern, daher kein Repro-Skript im Repo.
+
+**Aktion:** Keine Prod-Änderung über ρ hinaus. Entscheidungs-Schicht damit auf
+74.5k Spielen ausgemessen; Backlog #1 vollständig geschlossen.
+
+**Daten-Hinweise:** football-data.co.uk liefert für 2026/27 keine Pinnacle-Spalten
+mehr (nur noch Markt-Ø/Max u. a.) — CSV-Backtests ab 2026/27 brauchen eine andere
+Closing-Spalte. `.cache/odds_D1_<laufende Saison>.csv` wird dauerhaft gecacht und
+veraltet (2025/26 lag mit 150 statt 306 Zeilen im Cache); `Hamburg` fehlt in
+`_TEAM_NAME_MAP`. Beides verkleinert nur die Stichprobe älterer Läufe, noch nicht gefixt.
+
+---
+
 ## Backlog (aktualisiert 2026-08-21)
 
 1. ✅ **Standings-abhängige Varianz-Strategie** (weitgehend erledigt 2026-08-16) —
    `backtest_variance_strategy.py` mit kalibriertem, heterogenem Feld: Varianz-Tilt
    schlägt EV-max nur gegen ein *scharfes* Feld; in casual Runden (unsere) hilft er
-   nie → bei EV-max bleiben. Offen nur die **Anti-Popularitäts-Variante** (bewusst
+   nie → bei EV-max bleiben. **Anti-Popularitäts-Variante 2026-11-29 ebenfalls
+   geschlossen** (Nachtrag oben: senkt P(Platz 1) in jedem Zwischenstand). Früher offen: (bewusst
    weg von populären Ergebnissen) — braucht echte Tippverteilungen (ligenintern,
    bleiben lokal). Siehe Eintrag oben.
 2. ✅ **football-data.co.uk Pinnacle-Spalten** (erledigt 2026-08-16) —
