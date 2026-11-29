@@ -104,6 +104,7 @@ def kicktipp_points(tip_h: int, tip_a: int, real_h: int, real_a: int) -> int:
 # ---------------------------------------------------------------------------
 
 SEASON_CACHE_HOURS = 12  # laufende (unfertige) Saison: Cache nach 12h neu laden
+ODDS_CSV_FULL_SEASON = 306  # Spiele einer kompletten Bundesliga-Saison (18 Teams)
 
 
 def fetch_season(season: int, league: str = "bl1") -> list[dict]:
@@ -219,6 +220,11 @@ def fetch_odds_csv(season: int, closing: bool = True) -> list[dict]:
     die schärfste Benchmark (Markt-Ceiling, siehe EXPERIMENTS.md Literatur-
     Review 2026-07-14). closing=False nutzt die schwächere Pre-Closing-Spalte
     (PSH/PSD/PSA). Fallback pro Zeile: Closing → Pre-Closing → generisch.
+
+    football-data.co.uk liefert seit Mitte Januar 2026 KEINE Pinnacle-Spalten mehr
+    (2025/26: nur 149 von 306 Spielen, 2026/27: keine). Letzter Fallback ist daher der
+    Markt-Durchschnitt (AvgC*/Avg*) — auf 31.634 Spielen der Score-Likelihood nach
+    mindestens gleichwertig zu Pinnacle-Closing (EXPERIMENTS.md 2026-11-29).
     """
     import csv
     import io
@@ -226,18 +232,38 @@ def fetch_odds_csv(season: int, closing: bool = True) -> list[dict]:
     CACHE_DIR.mkdir(exist_ok=True)
     cache_file = CACHE_DIR / f"odds_D1_{season}.csv"
 
+    # Abgeschlossene Saison (alle 306 Spiele mit Ergebnis) → dauerhaft gecacht.
+    # Unvollständige Datei → TTL (SEASON_CACHE_HOURS), analog zu fetch_season: sonst
+    # bleibt ein mitten in der Saison gezogener Snapshot für immer liegen.
+    content = None
     if cache_file.exists():
-        print(f"  Odds {season}/{season+1}: Cache", flush=True)
         content = cache_file.read_text(encoding="utf-8-sig")
+        played = sum(1 for r in csv.DictReader(io.StringIO(content))
+                     if (r.get("FTHG") or "").strip() != "")
+        age_h = (datetime.now().timestamp() - cache_file.stat().st_mtime) / 3600
+        if played >= ODDS_CSV_FULL_SEASON or age_h < SEASON_CACHE_HOURS:
+            print(f"  Odds {season}/{season+1}: Cache", flush=True)
+        else:
+            stale, content = content, None
+            print(f"  Odds {season}/{season+1}: Cache unvollständig ({played} Spiele, "
+                  f"{age_h:.0f}h alt) — lade neu...", end=" ", flush=True)
     else:
-        code = _season_code(season)
-        url = f"{FOOTBALL_DATA_URL}/{code}/D1.csv"
+        stale = None
         print(f"  Lade Odds {season}/{season+1}...", end=" ", flush=True)
-        resp = requests.get(url, timeout=30)
-        resp.raise_for_status()
-        content = resp.text
-        cache_file.write_text(content, encoding="utf-8-sig")
-        print("OK.")
+
+    if content is None:
+        url = f"{FOOTBALL_DATA_URL}/{_season_code(season)}/D1.csv"
+        try:
+            resp = requests.get(url, timeout=30)
+            resp.raise_for_status()
+            content = resp.text
+            cache_file.write_text(content, encoding="utf-8-sig")
+            print("OK.")
+        except requests.RequestException as e:
+            if stale is None:
+                raise
+            content = stale          # offline: lieber alter Snapshot als Abbruch
+            print(f"fehlgeschlagen ({e}) — nutze alten Cache.")
 
     reader = csv.DictReader(io.StringIO(content))
     rows = []
@@ -245,13 +271,13 @@ def fetch_odds_csv(season: int, closing: bool = True) -> list[dict]:
         # Pinnacle-Quoten: Closing (PSC*) bevorzugt, sonst Pre-Closing (PS*),
         # sonst generisch (P*). Home / Draw / Away.
         if closing:
-            psh = _odds_val(row, "PSCH", "PSH", "PH")
-            psd = _odds_val(row, "PSCD", "PSD", "PD")
-            psa = _odds_val(row, "PSCA", "PSA", "PA")
+            psh = _odds_val(row, "PSCH", "PSH", "PH", "AvgCH", "AvgH")
+            psd = _odds_val(row, "PSCD", "PSD", "PD", "AvgCD", "AvgD")
+            psa = _odds_val(row, "PSCA", "PSA", "PA", "AvgCA", "AvgA")
         else:
-            psh = _odds_val(row, "PSH", "PH")
-            psd = _odds_val(row, "PSD", "PD")
-            psa = _odds_val(row, "PSA", "PA")
+            psh = _odds_val(row, "PSH", "PH", "AvgH")
+            psd = _odds_val(row, "PSD", "PD", "AvgD")
+            psa = _odds_val(row, "PSA", "PA", "AvgA")
 
         if psh == 0 or psd == 0 or psa == 0:
             continue
@@ -275,11 +301,11 @@ def fetch_odds_csv(season: int, closing: bool = True) -> list[dict]:
         # Pinnacle Over/Under 2.5 — Closing (PC) bevorzugt, sonst Pre-Closing (P),
         # analog zur 1X2-Logik. closing=False bleibt bei Pre-Closing.
         if closing:
-            p_ov = _odds_val(row, "PC>2.5", "P>2.5")
-            p_un = _odds_val(row, "PC<2.5", "P<2.5")
+            p_ov = _odds_val(row, "PC>2.5", "P>2.5", "AvgC>2.5", "Avg>2.5")
+            p_un = _odds_val(row, "PC<2.5", "P<2.5", "AvgC<2.5", "Avg<2.5")
         else:
-            p_ov = _odds_val(row, "P>2.5")
-            p_un = _odds_val(row, "P<2.5")
+            p_ov = _odds_val(row, "P>2.5", "Avg>2.5")
+            p_un = _odds_val(row, "P<2.5", "Avg<2.5")
         if p_ov > 0 and p_un > 0:
             inv_ou = 1/p_ov + 1/p_un
             entry["p_over"] = (1/p_ov) / inv_ou
@@ -323,6 +349,9 @@ _TEAM_NAME_MAP = {
     "Fortuna Dusseldorf": "Fortuna Düsseldorf",
     "Nurnberg": "1. FC Nürnberg",
     "Hannover": "Hannover 96",
+    "Hamburg": "Hamburger SV",
+    "Braunschweig": "Eintracht Braunschweig",
+    "Ingolstadt": "FC Ingolstadt 04",
 }
 
 
