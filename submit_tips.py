@@ -82,23 +82,35 @@ def apply_cookie_string(session: requests.Session, cookie_str: str) -> None:
       - zeilenweise Paare                  ->  "a=1\\nb=2"
       - die DevTools-Cookie-TABELLE        ->  "a\\t1\\t.domain\\t/...\\nb\\t2\\t..."
     """
-    # optionalen Header-Namen entfernen ("Cookie: a=1; ..." -> "a=1; ...")
-    cookie_str = re.sub(r"^\s*cookie\s*:", "", cookie_str, flags=re.I)
-    # sowohl Zeilen als auch ';' trennen Paare
-    for part in re.split(r"[;\n\r]+", cookie_str):
-        part = part.strip()
-        if not part:
-            continue
-        if "=" in part:                      # "name=value" (Header / document.cookie)
-            name, value = part.split("=", 1)
-        elif "\t" in part:                   # Tabellenzeile "name\tvalue\t..."
-            cols = part.split("\t")
-            name, value = cols[0], cols[1] if len(cols) > 1 else ""
-        else:
-            continue
-        name, value = name.strip(), value.strip()
+    def _add(name, value):
+        name, value = name.strip().strip('"'), value.strip().strip('"')
         if name and name.lower() not in ("name", "cookie"):  # Tabellen-Kopfzeile überspringen
             session.cookies.set(name, value, domain="www.kicktipp.de", path="/")
+
+    # optionalen Header-Namen entfernen ("Cookie: a=1; ..." -> "a=1; ...")
+    cookie_str = re.sub(r"^\s*cookie\s*:", "", cookie_str, flags=re.I)
+    n_before = len(session.cookies)
+    for line in cookie_str.splitlines():
+        if "=" in line:                      # Header / document.cookie: "a=1; b=2"
+            for pair in line.split(";"):
+                if "=" in pair:
+                    k, v = pair.split("=", 1)
+                    _add(k, v)
+        elif "\t" in line:                   # DevTools-Tabelle: "name\tvalue\t..."
+            cols = line.split("\t")
+            if len(cols) >= 2:
+                _add(cols[0], cols[1])
+        else:                                # Leerzeichen-Tabelle: "name value ..."
+            cols = line.split()
+            if len(cols) >= 2:
+                _add(cols[0], cols[1])
+
+    # Letzter Ausweg: ein einzelnes nacktes Token ohne '='/Tab -> als SESSION-Wert deuten
+    # (häufiger Kopierfehler: nur der Wert der SESSION-Zelle, ohne 'SESSION=').
+    if len(session.cookies) == n_before:
+        token = cookie_str.strip()
+        if token and not re.search(r"\s", token):
+            _add("SESSION", token)
 
 
 def is_authenticated(session: requests.Session, community: str) -> bool:
@@ -296,6 +308,11 @@ def main():
     session.headers["User-Agent"] = BROWSER_UA
 
     if cookie:
+        # Struktur-Diagnose (KEINE Werte — nur unsensible Fakten über das Secret).
+        print(f"[cookie-debug] len={len(cookie)} has_eq={'=' in cookie} "
+              f"has_semicolon={';' in cookie} has_tab={chr(9) in cookie} "
+              f"has_newline={chr(10) in cookie or chr(13) in cookie} "
+              f"ws_tokens={len(cookie.split())}")
         # Bevorzugter Weg: Browser-Session wiederverwenden (am Turnstile vorbei).
         apply_cookie_string(session, cookie)
         loaded = sorted(session.cookies.get_dict(domain="www.kicktipp.de"))
