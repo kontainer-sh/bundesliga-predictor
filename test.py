@@ -187,6 +187,55 @@ check("Unparsebar übersprungen", kt._odds_val({"PSCH": "x", "PSH": "1.9"}, "PSC
 check("Nichts vorhanden → 0.0", kt._odds_val({}, "PSCH", "PSH") == 0.0)
 print()
 
+# --- football-data-Teamnamen: alle BL1-Teams der CSV-Saisons sind gemappt ---
+print("Team-Mapping football-data → OpenLigaDB:")
+check("Hamburg → Hamburger SV", kt._normalize_team("Hamburg") == "Hamburger SV")
+check("Braunschweig gemappt", kt._normalize_team("Braunschweig") == "Eintracht Braunschweig")
+check("Ingolstadt gemappt", kt._normalize_team("Ingolstadt") == "FC Ingolstadt 04")
+print()
+
+# --- fetch_odds_csv: unvollständiger Cache wird nach TTL neu geladen, vollständiger nie ---
+print("fetch_odds_csv (Cache-TTL für unfertige Saison):")
+# Pinnacle fehlt (football-data seit 01/2026) → Fallback Markt-Ø; Pinnacle hat Vorrang
+check("Avg-Closing-Fallback ohne Pinnacle", kt._odds_val({"AvgCH": "2.1"}, "PSCH", "PSH", "PH", "AvgCH", "AvgH") == 2.1)
+check("Pinnacle vor Avg", kt._odds_val({"PSCH": "2.0", "AvgCH": "2.1"}, "PSCH", "PSH", "PH", "AvgCH", "AvgH") == 2.0)
+
+import contextlib as _ctl, io as _io, os as _os, tempfile as _tmp, pathlib as _pl
+_hdr = "HomeTeam,AwayTeam,FTHG,FTAG,PSCH,PSCD,PSCA\n"
+_row = "Hamburg,Dortmund,1,1,3.0,3.5,2.3\n"
+class _Resp:
+    text = _hdr + _row * 306
+    def raise_for_status(self): pass
+_calls = []
+_orig_get, _orig_dir = kt.requests.get, kt.CACHE_DIR
+with _tmp.TemporaryDirectory() as _d:
+    kt.CACHE_DIR = _pl.Path(_d)
+    kt.requests.get = lambda *a, **k: (_calls.append(a), _Resp())[1]
+    _f = kt.CACHE_DIR / "odds_D1_1999.csv"
+    try:
+        with _ctl.redirect_stdout(_io.StringIO()):
+            _f.write_text(_hdr + _row * 150, encoding="utf-8-sig")      # halbe Saison, frisch
+            _r1 = kt.fetch_odds_csv(1999)
+            _c1 = len(_calls)
+            _old = _f.stat().st_mtime - 3600 * (kt.SEASON_CACHE_HOURS + 1)
+            _os.utime(_f, (_old, _old))                                  # jetzt veraltet
+            _r2 = kt.fetch_odds_csv(1999)
+            _c2 = len(_calls)
+            _os.utime(_f, (_old, _old))                                  # komplett + alt
+            _r3 = kt.fetch_odds_csv(1999)
+            _c3 = len(_calls)
+            _f.write_text(_hdr + _row * 150, encoding="utf-8-sig"); _os.utime(_f, (_old, _old))
+            def _boom(*a, **k): raise kt.requests.ConnectionError("offline")
+            kt.requests.get = _boom
+            _r4 = kt.fetch_odds_csv(1999)
+    finally:
+        kt.requests.get, kt.CACHE_DIR = _orig_get, _orig_dir
+check("frischer Teil-Cache wird genutzt (kein Download)", len(_r1) == 150 and _c1 == 0)
+check("veralteter Teil-Cache wird neu geladen", len(_r2) == 306 and _c2 == 1)
+check("vollständige Saison bleibt dauerhaft gecacht", len(_r3) == 306 and _c3 == 1)
+check("Download-Fehler → Fallback auf alten Cache", len(_r4) == 150)
+print()
+
 # --- odds_to_score_matrix reproduziert die Quoten-Inputs (KL-Fidelity, nicht nur Orientierung) ---
 print("odds_to_score_matrix (Round-Trip: Matrix reproduziert die Inputs):")
 def _hda(mat):
