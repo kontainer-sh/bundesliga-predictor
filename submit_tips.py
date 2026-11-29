@@ -70,20 +70,35 @@ BROWSER_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
 
 
 def apply_cookie_string(session: requests.Session, cookie_str: str) -> None:
-    """Lädt einen rohen Cookie-Header ('a=1; b=2; ...') in die Session.
+    """Lädt die Cookies einer eingeloggten Browser-Session in die requests-Session.
 
     Das ist der Cookie-Reuse-Login: man loggt sich einmal im Browser ein (vorbei am
-    Turnstile-CAPTCHA) und übergibt dessen Cookies. Es werden ALLE Paare übernommen
-    (SESSION trägt die Auth; ein evtl. cf_clearance von Cloudflare ist dann auch dabei).
+    Turnstile-CAPTCHA) und übergibt dessen Cookies. SESSION trägt die Auth; ein evtl.
+    cf_clearance von Cloudflare ist dann auch dabei.
+
+    Robust gegen die üblichen Kopier-Quellen:
+      - der `Cookie:`-Request-Header-Wert  ->  "a=1; b=2; ..."  (auch mit Prefix "cookie:")
+      - document.cookie                    ->  "a=1; b=2"
+      - zeilenweise Paare                  ->  "a=1\\nb=2"
+      - die DevTools-Cookie-TABELLE        ->  "a\\t1\\t.domain\\t/...\\nb\\t2\\t..."
     """
-    for part in cookie_str.split(";"):
+    # optionalen Header-Namen entfernen ("Cookie: a=1; ..." -> "a=1; ...")
+    cookie_str = re.sub(r"^\s*cookie\s*:", "", cookie_str, flags=re.I)
+    # sowohl Zeilen als auch ';' trennen Paare
+    for part in re.split(r"[;\n\r]+", cookie_str):
         part = part.strip()
-        if "=" not in part:
+        if not part:
             continue
-        name, value = part.split("=", 1)
-        name = name.strip()
-        if name:
-            session.cookies.set(name, value.strip(), domain="www.kicktipp.de", path="/")
+        if "=" in part:                      # "name=value" (Header / document.cookie)
+            name, value = part.split("=", 1)
+        elif "\t" in part:                   # Tabellenzeile "name\tvalue\t..."
+            cols = part.split("\t")
+            name, value = cols[0], cols[1] if len(cols) > 1 else ""
+        else:
+            continue
+        name, value = name.strip(), value.strip()
+        if name and name.lower() not in ("name", "cookie"):  # Tabellen-Kopfzeile überspringen
+            session.cookies.set(name, value, domain="www.kicktipp.de", path="/")
 
 
 def is_authenticated(session: requests.Session, community: str) -> bool:
