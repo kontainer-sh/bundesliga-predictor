@@ -10,6 +10,10 @@ on:
         description: "Wirklich abgeben? (aus = Dry-Run, nur Anzeige)"
         type: boolean
         default: false
+      overwrite:
+        description: "Bereits getippte Spiele überschreiben (nur mit 'Wirklich abgeben')"
+        type: boolean
+        default: false
       diagnose:
         description: "Nur Formularstruktur ausgeben (sanitisiert, gibt nichts ab)"
         type: boolean
@@ -38,6 +42,9 @@ jobs:
 
       - name: Submit tips
         env:
+          # Bevorzugt: Cookie-Reuse (umgeht das Turnstile-CAPTCHA am Login).
+          # Fallback E-Mail/Passwort funktioniert nur ohne Turnstile.
+          KICKTIPP_COOKIE: ${{ secrets.KICKTIPP_COOKIE }}
           KICKTIPP_EMAIL: ${{ secrets.KICKTIPP_EMAIL }}
           KICKTIPP_PASSWORD: ${{ secrets.KICKTIPP_PASSWORD }}
           KICKTIPP_COMMUNITY: ${{ secrets.KICKTIPP_COMMUNITY }}
@@ -57,7 +64,11 @@ jobs:
               python submit_tips.py --overwrite --allow-no-games
             fi
           elif [ "${{ github.event.inputs.submit }}" = "true" ]; then
-            python submit_tips.py --submit
+            if [ "${{ github.event.inputs.overwrite }}" = "true" ]; then
+              python submit_tips.py --submit --overwrite
+            else
+              python submit_tips.py --submit
+            fi
           else
             python submit_tips.py
           fi
