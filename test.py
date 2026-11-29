@@ -247,6 +247,17 @@ for _p in [(0.5, 0.3, 0.2), (0.25, 0.28, 0.47), (0.7, 0.18, 0.12), (0.45, 0.27, 
     _ph, _pd, _pa = _hda(_m)
     _err = max(abs(_ph-_p[0]), abs(_pd-_p[1]), abs(_pa-_p[2]))
     check(f"H/D/A {_p} reproduziert (max-Fehler {_err:.3f})", _err < 0.04)
+# Dixon-Coles-ρ: verschiebt Masse INNERHALB der Tendenz (1:0/0:1 → 1:1/0:0), H/D/A bleibt
+_mr = kt.odds_to_score_matrix(0.45, 0.27, 0.28)
+_m0 = kt.odds_to_score_matrix(0.45, 0.27, 0.28, rho=0.0)
+check("Matrix normiert & nicht-negativ", abs(_mr.sum() - 1) < 1e-9 and _mr.min() >= 0)
+check("ρ<0 hebt 1:1 gegenüber unabhängigem Poisson", _mr[1, 1] > _m0[1, 1])
+check("ρ<0 senkt den 1:0-Anteil am Heimsieg",
+      _mr[1, 0] / _hda(_mr)[0] < _m0[1, 0] / _hda(_m0)[0])
+check("H/D/A trotz ρ identisch reproduziert",
+      max(abs(x - y) for x, y in zip(_hda(_mr), _hda(_m0))) < 0.005)
+_mx = kt.odds_to_score_matrix(0.93, 0.05, 0.02)   # Extrem-Favorit: τ bleibt gültig
+check("Extrem-Favorit: endlich & normiert", np.isfinite(_mx).all() and abs(_mx.sum() - 1) < 1e-9)
 # O/U-Branch: reproduziert zusätzlich P(over 2.5), Favorit bleibt Favorit
 _mou = kt.odds_to_score_matrix(0.4, 0.3, 0.3, p_over=0.60, ou_line=2.5)
 _n = kt.MAX_GOALS + 1

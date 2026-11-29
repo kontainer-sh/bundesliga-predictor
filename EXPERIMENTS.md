@@ -786,12 +786,134 @@ Schluss hält.**
 
 ---
 
+## 2026-11-29 — Entscheidungs-Schicht mit Trennschärfe: Multi-Liga-Backtest (ρ übernommen)
+
+**Frage:** Gibt es in der Kette Quote → Score-Matrix → Tipp noch Hebel, die *nicht* am
+impropren Punkteschema verpuffen? Die bisherigen Tests dieser Schicht (O/U, AH,
+Recalibration, `MAX_TIP_GOALS`) liefen auf ~900 Bundesliga-Spielen — bei einem
+Standardfehler von ~0.016 Pkt/Spiel ist ein Effekt in Höhe des gesamten geschätzten
+Rest-Headrooms (+0.01–0.02) dort prinzipiell nicht nachweisbar.
+
+**Methode:** Die Kette ab der Quote ist liga-unabhängig → alle 16 football-data.co.uk-
+Ligen mit Pinnacle-Closing (2012–2025): **74.513 Spiele** (35.470 mit O/U-Closing).
+Gegen Multiple Testing: Auswahl auf den 66.319 nicht-deutschen Spielen, Bestätigung auf
+D1/D2; empirische Tabellen strikt walk-forward; Cluster-Bootstrap je Liga-Spieltag.
+Repro: `python backtest_decision_layer.py` (Varianten) · `--prod` (echter Prod-Stack).
+
+**Diagnose — die Poisson-Matrix ist zellweise fehlkalibriert** (beobachtet / vorhergesagt,
+alle Spiele): 0:0 **0.83**, 1:0 **0.84**, 0:1 **0.79** — aber 1:1 1.05, 2:1 1.12, 1:2 1.09,
+2:2 **1.38**. H/D/A stimmt; falsch ist die Verteilung *innerhalb* der Tendenz (um den
+Markt-Remisanteil zu treffen, drückt unabhängiges Poisson das Total nach unten).
+
+**Ergebnis (Δ Pkt/Spiel gegen die bisherige Produktion, 95%-CI):**
+
+| Variante | Auswahl (nicht-deutsch) | D1 |
+|---|---|---|
+| Tipps bis 3 Tore | ±0.0000 | ±0.0000 |
+| Power-De-Vig | −0.0013 [−0.002, −0.000] | +0.003 n.s. |
+| Total frei statt Grid 2.2–3.2 (ρ=0) | +0.0048 [+0.000, +0.009] | +0.003 n.s. |
+| + O/U-Closing (ρ=0) | −0.0032 n.s. | +0.016 n.s. |
+| **Dixon-Coles ρ=−0.10, Total frei** | **+0.0106 [+0.004, +0.018]** | +0.014 [−0.007, +0.036] |
+| ρ=−0.05 / ρ=−0.15 | +0.0084* / +0.0065 n.s. | +0.006 / +0.017 n.s. |
+| empirische Zell-Korrektur, walk-forward (global / je Favoriten-Bin) | +0.0094* / +0.0125* | +0.018 n.s. |
+
+- **Proper Score:** Log-Likelihood der echten Ergebnisse +0.016 nats/Spiel für ρ=−0.10
+  (CI [+0.014, +0.018]); ρ=−0.10 ist in 13 von 14 Saisons das beste der getesteten ρ →
+  der Wert ist über die Likelihood gewählt, nicht auf Punkte getunt.
+- **Prod-Stack** (DC walk-forward + 70/30-Blend, Bundesliga 2013–2025, 3.509 Spiele):
+  +0.0091 Pkt/Spiel [−0.009, +0.027] ≈ **+2.8 Pkt/Saison** (Σ +32 über 13 Saisons,
+  7 positiv / 6 negativ), ΔLL +0.024 [+0.017, +0.031]. Remis-Tipps 7 % → 15 %.
+- 48 % der Tipps ändern sich (v. a. 1:0 → 2:1 und 1:0 → 1:1); auf diesen Spielen
+  0.823 → 0.845 Pkt. Eine Untergruppe verliert: 1:0 → 2:0 bei klaren Favoriten
+  (−0.08 auf 1.756 Spielen) — ρ ist dort nicht ideal, nicht weiter verfolgt.
+- Headline-Backtest 2024/25 SP1–30: **228 → 224** (Einzelsaison, im Rauschen; die
+  Saison ist eine der sechs negativen).
+
+**Befund:** Der einzige überlebende Hebel ist die Niedrig-Score-Korrektur der
+*Quoten*-Matrix. Er scheitert nicht am Punkteschema, weil er genau die Achse korrigiert,
+die Exakt-/Differenz-Punkte vergibt. Kein Widerspruch zum Remis-Boost-Null (2026-08-16):
+dort wurde P(Remis) *über* den Markt gehoben; hier bleibt H/D/A exakt, nur die Zellen
+verschieben sich. Die walk-forward-Zellkorrektur fängt denselben Effekt und bringt nichts
+darüber hinaus — die Recalibration-Absage (2026-05-10) lag also an der zu kleinen
+Trainingsmenge, die parametrische ρ-Form ist aber ohnehin die sparsamere Lösung.
+O/U verbessert die Likelihood, nicht die Punkte (scheitert am Schema). 3-Tore-Tipps und
+De-Vig-Methode: geschlossen.
+
+**Einordnung:** +3 Pkt/Saison ist die bekannte Ceiling-Größenordnung (≪ Saison-SD ~15) —
+auf der Bundesliga allein nicht signifikant und in einer Saison nicht sichtbar. Die
+Entscheidung stützt sich auf das signifikante Out-of-League-Sample und den Proper-Score.
+
+**Aktion:** `odds_to_score_matrix` nutzt jetzt Dixon-Coles-τ mit `ODDS_RHO = −0.10` und
+frei gefittetem Total; die alte Funktion bleibt als `odds_to_score_matrix_poisson`
+(Baseline). Ältere Experiment-Skripte rufen die Produktionsfunktion — ihre Reruns
+weichen ab jetzt von den oben dokumentierten Zahlen ab.
+
+---
+
+## 2026-11-29 — Nachtrag: Verfeinerungen über ρ hinaus (alle Null)
+
+**Frage:** Bleibt nach der ρ-Korrektur (Eintrag oben) noch etwas liegen — in der
+Matrix-Form, in zusätzlichen Märkten, in der Quotenquelle, im Blend oder in der
+Tipp-Auswahl relativ zum Feld?
+
+**Methode:** Gleiches Multi-Liga-Sample, Referenz ist jetzt die ρ=−0.10-Matrix.
+Repro: `python backtest_decision_layer.py --round2` · `--blend`.
+
+**Ergebnis (Δ gegen ρ=−0.10; Auswahl = 66.319 nicht-deutsche Spiele bzw. Teilmenge):**
+
+| Idee | Δ Pkt/Spiel | Δ Log-Likelihood | Urteil |
+|---|---|---|---|
+| Bivariates Poisson l3=0.15 / 0.30 | −0.0015 / +0.0036 n.s. | ±0 / −0.021* | verworfen |
+| Bivariat 0.15 + ρ=−0.05 | +0.0044* | −0.003* (D1: Pkt −0.007) | verworfen (LL schlechter, kippt auf D1) |
+| ρ + Faktor 1.15 auf 2:2, 3:3, … | +0.0001 | −0.006* | verworfen |
+| ρ=−0.075 / −0.125 | −0.0017 / −0.0012 n.s. | +0.0007* / −0.0046* | −0.10 bleibt |
+| ρ je Favoriten-Bin (walk-forward per LL) | +0.0005 n.s. | +0.0028* | scheitert am Schema |
+| ρ + walk-forward-Zelltabelle (global / je Bin) | +0.0020 / +0.0033 n.s. | +0.003* / +0.004* | scheitert am Schema |
+| ρ + O/U-Closing | +0.0016 n.s. | +0.0067* | scheitert am Schema |
+| Quelle: Markt-Ø-Closing statt Pinnacle | +0.0010 n.s. | +0.0015* | scheitert am Schema |
+| Quelle: Pinnacle × Markt-Ø (geometrisch) | +0.0012 n.s. | +0.0013* | scheitert am Schema |
+
+- Nebenbefund: Der Markt-Durchschnitt der Schlussquoten ist auf der Score-Likelihood
+  leicht *besser* als Pinnacle allein (auch auf D1) — für die Tipp-Wahl folgenlos.
+- ρ je Liga nach LL: D1 und D2 je −0.10; andere Ligen −0.05 bis −0.15.
+
+**ODDS_WEIGHT mit der ρ-Matrix** (Prod-Stack, Bundesliga 2013–2025, 3.509 Spiele,
+Referenz 0.7): 0.5 → −0.7 Pkt/Saison; 0.85 → +2.0 [n.s.], ΔLL +0.0014*; 1.0 → +2.4
+[−0.007, +0.022 Pkt/Spiel, n.s.], ΔLL n.s. Monoton Richtung mehr Odds-Gewicht —
+konsistent mit DM-Test und Pitcan 2026 —, auf Punkten weiter nicht signifikant.
+`ODDS_WEIGHT` bleibt 0.7.
+
+**Popularitäts-Tie-Break (schließt die offene Anti-Popularitäts-Variante, Backlog #1):**
+Unter Tipps mit EV ≥ max − ε den im Feld seltensten („anti") bzw. häufigsten („pro")
+wählen. Simuliert gegen die echte Tippverteilung einer 20er-Runde über eine volle
+Saison (Ergebnisse aus der Quoten-Matrix gezogen, 40.000 Läufe; Popularität aus den
+Quoten vorhergesagt und als Obergrenze mit bekannter Popularität). P(Platz 1) von
+EV-max: 0.40. Jede Variante senkt sie — ε=0.01: −0.003 (anti) / −0.006 (pro);
+ε=0.02: −0.024 / −0.011; ε=0.04: −0.143 / −0.035 — auch mit bekannter Popularität und
+in jedem Zwischenstand von −10 bis +10 Punkten bei 207 Restspielen. Gegen ein Feld,
+das im Schnitt ~0.75 Pkt/Spiel erwartet (EV-max ~0.82), gewinnt reine Genauigkeit;
+Differenzierung kostet nur. Rohdaten ligenintern, daher kein Repro-Skript im Repo.
+
+**Aktion:** Keine Prod-Änderung über ρ hinaus. Entscheidungs-Schicht damit auf
+74.5k Spielen ausgemessen; Backlog #1 vollständig geschlossen.
+
+**Daten-Hinweise:** football-data.co.uk liefert seit Mitte Januar 2026 keine
+Pinnacle-Spalten mehr (2025/26: nur 149 von 306 Spielen, 2026/27: keine; Markt-Ø/Max
+sind weiter vorhanden). Die Multi-Liga-Stichprobe endet deshalb faktisch im Januar 2026,
+und ältere Läufe „bis 2025/26" enthielten nur die Hinrunde. Zusätzlich fehlten `Hamburg`,
+`Braunschweig` und `Ingolstadt` in `_TEAM_NAME_MAP` (HSV-Spiele fielen aus den
+CSV-Backtests). Beides verkleinert nur die Stichprobe; Fix in PR #20 (Markt-Ø-Fallback,
+Cache-TTL, Teamnamen).
+
+---
+
 ## Backlog (aktualisiert 2026-08-21)
 
 1. ✅ **Standings-abhängige Varianz-Strategie** (weitgehend erledigt 2026-08-16) —
    `backtest_variance_strategy.py` mit kalibriertem, heterogenem Feld: Varianz-Tilt
    schlägt EV-max nur gegen ein *scharfes* Feld; in casual Runden (unsere) hilft er
-   nie → bei EV-max bleiben. Offen nur die **Anti-Popularitäts-Variante** (bewusst
+   nie → bei EV-max bleiben. **Anti-Popularitäts-Variante 2026-11-29 ebenfalls
+   geschlossen** (Nachtrag oben: senkt P(Platz 1) in jedem Zwischenstand). Früher offen: (bewusst
    weg von populären Ergebnissen) — braucht echte Tippverteilungen (ligenintern,
    bleiben lokal). Siehe Eintrag oben.
 2. ✅ **football-data.co.uk Pinnacle-Spalten** (erledigt 2026-08-16) —
